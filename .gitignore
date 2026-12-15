@@ -1,0 +1,10 @@
+.env
+.env.*
+!.env.example
+.aws/
+.codex/
+.codex-attachments/
+upstream/
+outputs/
+voices/
+__pycache__/

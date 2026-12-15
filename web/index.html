@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Irodori TTS</title>
+  <link rel="icon" href="/assets/mark.svg">
+  <link rel="stylesheet" href="/assets/style.css">
+  <script src="/assets/form.js" defer></script>
+  <script src="/assets/library.js" defer></script>
+  <script src="/assets/jobs.js" defer></script>
+</head>
+<body>
+<main>
+  <form id="studio" autocomplete="off">
+    <header>
+      <h1><img src="/assets/mark.svg" width="34" height="34" alt="">Irodori TTS</h1>
+      <span id="model"></span>
+      <button id="history" type="button" aria-haspopup="dialog" aria-label="生成履歴" title="生成履歴" disabled>
+        <svg viewBox="0 0 24 24"><path d="M3 4v5h5M3.5 9a9 9 0 1 1 0 6M12 7v5l3 2"/></svg>
+        <span>履歴</span>
+      </button>
+      <button id="voices" type="button" aria-haspopup="dialog" aria-label="ボイス" title="ボイス" disabled>
+        <svg viewBox="0 0 24 24"><path d="m12 2 3 6.5 7 1-5 5 1.2 7-6.2-3.4-6.2 3.4 1.2-7-5-5 7-1Z"/></svg>
+        <span>ボイス</span>
+      </button>
+      <button id="key-button" type="button" aria-haspopup="dialog" aria-controls="key-dialog" aria-label="API キー設定" title="API キー設定" disabled>
+        <svg viewBox="0 0 24 24"><circle cx="8" cy="15" r="5"/><path d="m11.5 11.5 9-9M16 7l3 3m0-6 3 3"/></svg>
+        <span>API キー</span>
+      </button>
+    </header>
+    <div class="panel">
+      <label class="field prompt">読み上げテキスト
+        <textarea name="input" id="text" rows="4" required placeholder="読み上げたい文章を入力"></textarea>
+        <span class="count"><span id="count">0</span> / 4096</span>
+      </label>
+      <label class="field">話し方
+        <textarea name="style_caption" id="style" rows="2" placeholder="例：明るく、楽しそうに話す。"></textarea>
+      </label>
+      <div class="grid">
+        <label class="field">声<select id="voice" name="voice" required></select></label>
+        <label class="field" id="caption" hidden>声質
+          <input name="voice_caption" placeholder="声の特徴を入力" required disabled>
+        </label>
+        <label class="field" id="paths" hidden>参照パス（1行に1件）
+          <textarea id="refs" rows="2" placeholder="/app/voices/mumu.wav" required disabled></textarea>
+        </label>
+        <div class="field">
+          <label for="seed">シード</label>
+          <div class="seed">
+            <input id="seed" name="seed" inputmode="numeric" pattern="-?[0-9]+" placeholder="ランダム">
+            <button id="dice" type="button" title="シードを抽選" aria-label="シードを抽選">
+              <svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="4"/><path stroke-width="3" d="M8 8h.01M16 8h.01M12 12h.01M8 16h.01M16 16h.01"/></svg>
+            </button>
+          </div>
+        </div>
+      </div>
+      <div id="basic" class="grid"></div>
+      <details id="advanced">
+        <summary>
+          <svg viewBox="0 0 24 24"><path d="M3 7h2m6 0h10M3 17h10m6 0h2"/><circle cx="8" cy="7" r="3"/><circle cx="16" cy="17" r="3"/></svg>
+          詳細設定
+          <svg class="arrow" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
+        </summary>
+      </details>
+      <p id="error" role="alert" hidden></p>
+      <button type="submit" id="generate" disabled>
+        <svg viewBox="0 0 24 24"><path d="M3 10v4m4.5-9v14M12 2v20m4.5-15v10M21 10v4"/></svg>
+        <span aria-live="polite">音声を生成</span>
+      </button>
+      <section id="result" hidden>
+        <div class="player">
+          <audio controls></audio>
+          <a id="save" aria-label="ダウンロード" title="ダウンロード" download>
+            <svg viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>
+          </a>
+        </div>
+        <div class="result-actions">
+          <button type="button" id="reuse" title="シードに設定"></button>
+          <button type="button" id="favorite">☆ ボイスとして保存</button>
+        </div>
+      </section>
+    </div>
+  </form>
+</main>
+<dialog id="library" aria-labelledby="library-title">
+  <div class="library-head">
+    <h2 id="library-title"></h2>
+    <button type="button" id="close-library" aria-label="閉じる">×</button>
+  </div>
+  <p id="library-error" role="alert" hidden></p>
+  <div id="entries"></div>
+</dialog>
+<dialog id="name-dialog" aria-labelledby="name-title">
+  <form id="name-form">
+    <h2 id="name-title">ボイスとして保存</h2>
+    <input id="preset-name" placeholder="ボイス名" aria-label="ボイス名" maxlength="80" autocomplete="off" autofocus required>
+    <p id="name-error" role="alert" hidden></p>
+    <div class="actions">
+      <button type="button" id="cancel-name">キャンセル</button>
+      <button type="submit" id="save-name">保存</button>
+    </div>
+  </form>
+</dialog>
+<dialog id="key-dialog" aria-labelledby="key-title">
+  <form id="key-form" autocomplete="off">
+    <h2 id="key-title">API キー設定</h2>
+    <input id="key" type="password" placeholder="API キー" aria-label="API キー" autocomplete="off" autofocus required>
+    <p id="key-error" role="alert" hidden></p>
+    <div class="actions">
+      <button type="button" id="remove-key" hidden>削除</button>
+      <button type="button" id="cancel-key">キャンセル</button>
+      <button type="submit" id="apply-key">適用</button>
+    </div>
+  </form>
+</dialog>
+</body>
+</html>

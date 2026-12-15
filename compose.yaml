@@ -1,0 +1,45 @@
+name: mumu-irodori
+services:
+  api:
+    build:
+      context: ./upstream
+      args:
+        IRODORI_TTS_BACKEND: cpu
+    image: mumu-irodori:cpu
+    command: ["/app/.venv/bin/python", "-m", "studio"]
+    restart: unless-stopped
+    environment:
+      OMP_NUM_THREADS: ${OMP_NUM_THREADS:-8}
+      MKL_NUM_THREADS: ${MKL_NUM_THREADS:-8}
+      IRODORI_PORT: ${IRODORI_PORT:-8088}
+      IRODORI_MODEL_DEVICE: cpu
+      IRODORI_CODEC_DEVICE: cpu
+      IRODORI_VOICE_ALIASES_FILE: /app/voice_store/aliases.json
+    ports:
+      - "127.0.0.1:${IRODORI_PORT:-8088}:${IRODORI_PORT:-8088}"
+    volumes:
+      # Upstream Settings reads .env directly. Keep the key out of Docker metadata.
+      - type: bind
+        source: ./.env
+        target: /app/.env
+        read_only: true
+        bind:
+          create_host_path: false
+      - hf_cache:/root/.cache/huggingface
+      - ./voices:/app/voices:ro
+      - ./studio.py:/app/studio.py:ro
+      - ./speech_jobs.py:/app/speech_jobs.py:ro
+      - speech_jobs:/app/job_results
+      - ./presets.py:/app/presets.py:ro
+      - voice_store:/app/voice_store
+      - ./web:/app/web:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:${IRODORI_PORT:-8088}/health', timeout=5)"]
+      start_period: 15m
+      interval: 30s
+      timeout: 10s
+      retries: 3
+volumes:
+  hf_cache:
+  voice_store:
+  speech_jobs:
