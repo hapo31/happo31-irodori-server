@@ -206,13 +206,16 @@ audio { flex: 1; min-width: 0; }
 #entries audio { width: 100%; height: 42px; }
 .row-actions { justify-content: flex-start; }
 .result-actions { margin-top: 10px; }
-.row-actions button, #favorite, .active-label {
+.row-actions button, #favorite, #save-voice, .active-label {
   padding: 0 12px;
   height: 36px;
   font-size: 13px;
   font-weight: 600;
 }
 .active-label { display: grid; place-items: center; background: var(--accent); color: white; border-radius: 10px; }
+#history-info, .panel > small { color: var(--subtle); font-size: 13px; }
+#history-info { margin-top: 12px; }
+button[aria-pressed=true] { background: #fff2d9; color: #865000; }
 .row-actions button.delete { color: #af3824; background: transparent; margin-left: auto; }
 .row-actions button:disabled { opacity: .6; cursor: wait; }
 .row-actions button.pending { background: #fff2d9; color: #865000; opacity: 1; }

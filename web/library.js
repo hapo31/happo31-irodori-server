@@ -4,7 +4,6 @@ const library = $("#library");
 const entries = $("#entries");
 const naming = $("#name-dialog");
 const historyKey = "irodori.history.v1";
-const historyLimit = 30;
 const original = "studio_original";
 let initialValues;
 let dbPromise;
@@ -29,8 +28,7 @@ async function restore(record) {
   }
   if (apiKey) populateVoices(await fetchVoices(apiKey));
   fillForm(record.values);
-  $("#result audio").pause();
-  $("#result").hidden = true;
+  clearPreview();
   report("");
   library.close();
   $("#text").focus();
@@ -78,42 +76,10 @@ function historyItems() {
 }
 
 function writeHistory(rows) {
-  // Keep in-progress jobs until we can retrieve the result.
-  const expired = [];
-  while (rows.length > historyLimit) {
-    const index = rows.findLastIndex(row => !pending(row));
-    if (index < 0) break;
-    expired.push(...rows.splice(index, 1));
-  }
+  // Only unfinished submissions, rejected requests and pre-upgrade rows live here.
   localStorage.setItem(historyKey, JSON.stringify(rows));
-  for (const row of expired) deleteAudio(row.id);
   updateGenerateButton();
-  renderHistory();
-}
-
-const temporaryAudio = new Map();
-
-async function saveAudio(id, blob) {
-  try {
-    await audioStore("readwrite", store => store.put(blob, id));
-  } catch {
-    temporaryAudio.set(id, blob);
-    report("音声をブラウザに保存できませんでした。");
-  }
-}
-
-async function deleteAudio(id) {
-  if (!id) return;
-  temporaryAudio.delete(id);
-  await audioStore("readwrite", store => store.delete(id)).catch(() => {
-    report("保存済みの音声を削除できませんでした。");
-  });
-}
-
-async function localAudio(item) {
-  const blob = temporaryAudio.get(item.id) || await audioStore("readonly", store => store.get(item.id));
-  if (!blob) throw new Error("この履歴の音声は保存されていません。");
-  return blob;
+  refreshHistory();
 }
 
 async function presetRequest(path, options = {}, token = apiKey) {
@@ -199,10 +165,17 @@ function stopPreview() {
   player.remove();
 }
 
-function openLibrary(title) {
+function stopHistory() {
+  ++revision;
+  clearTimeout(historyTimer);
   stopPreview();
-  $("#result audio").pause();
   entries.replaceChildren();
+}
+
+function openLibrary(title) {
+  stopHistory();
+  $("#history-info").hidden = title !== "生成履歴";
+  $("#result audio").pause();
   message("#library-error");
   $("#library-title").textContent = title;
   if (!library.open) library.showModal();
@@ -211,11 +184,12 @@ function openLibrary(title) {
 
 function rowFor(item, getAudio, format, history = false) {
   const article = element("article", entries);
-  element("strong", article, item.name || item.values.input);
+  element("strong", article, item.name || item.values.input || "更新前の音声");
   if (item.created) {
     const date = new Date(item.created).toLocaleString("ja-JP");
-    element("small", article, date + " · " + item.checkpoint.replace(/^Irodori-TTS-/, "") +
-      " · " + item.values.num_steps + " ステップ");
+    const steps = item.values.num_steps;
+    element("small", article, [date, item.checkpoint?.replace(/^Irodori-TTS-/, ""),
+      steps && steps + " ステップ"].filter(Boolean).join(" · "));
   }
   const buttons = element("div", article);
   buttons.className = "row-actions";
@@ -234,54 +208,160 @@ function rowFor(item, getAudio, format, history = false) {
       play.textContent = {pending: "生成中…", failed: "生成失敗", expired: "期限切れ"}[item.status];
       play.className = item.status;
     }
+    // Jobs submitted outside the form may have only text and an output format.
+    if (!item.values.num_steps) return buttons;
     action(buttons, "再生成", () => regenerate(item));
   }
   if (item.values) action(buttons, "設定を復元", () => restore(item));
   return buttons;
 }
 
+async function jobRequest(path, method = "GET", data) {
+  if (!apiKey) throw new Error("API キーを設定してください。");
+  const headers = auth(apiKey);
+  if (data) headers["Content-Type"] = "application/json";
+  const response = await fetch("/studio/jobs" + path, {
+    method, headers, body: JSON.stringify(data), cache: "no-store",
+  });
+  if (response.status === 401) throw new Error("API キーを確認してください。");
+  if (response.status === 404) throw new Error("音声は削除済みか、期限切れです。");
+  if (!response.ok) throw new Error("生成履歴を処理できませんでした。");
+  return response;
+}
+
+async function historyAudio(item) {
+  if (item.local) {
+    const blob = await audioStore("readonly", store => store.get(item.id));
+    if (blob) return blob;
+    throw new Error("この端末に音声が残っていません。");
+  }
+  const response = await jobRequest("/" + item.id);
+  if (response.status !== 200) throw new Error("音声を取得できませんでした。");
+  return response.blob();
+}
+
+function favoriteButton(button, item) {
+  button.setAttribute("aria-pressed", Boolean(item.favorite));
+  button.textContent = item.favorite ? "★ お気に入り解除" : "☆ お気に入り";
+  button.onclick = async () => {
+    const favorite = !item.favorite;
+    if (!favorite && Date.now() - item.created >= 86400000 &&
+        !confirm("生成から24時間が経過しています。解除すると音声が期限切れになる場合があります。解除しますか？")) return;
+    button.disabled = true;
+    try {
+      await jobRequest("/" + item.id + "/favorite", "PUT", {favorite});
+      item.favorite = favorite;
+      favoriteButton(button, item);
+      if ($("#result").dataset.id === item.id) favoriteButton($("#favorite"), item);
+      refreshHistory();
+    } catch (err) {
+      if (library.open) message("#library-error", err.message);
+      else report(err.message);
+    } finally {
+      button.disabled = false;
+    }
+  };
+}
+
+const historyRowKey = item => item.local ? "local:" + jobKey(item) : item.id;
+
 function historyRow(item) {
-  const buttons = rowFor(item, () => localAudio(item), item.values.response_format, true);
+  const buttons = rowFor(item, () => historyAudio(item), item.values.response_format, true);
   const article = buttons.parentElement;
-  article.dataset.key = jobKey(item);
+  article.dataset.key = historyRowKey(item);
   article.dataset.status = item.status;
-  article.dataset.id = item.id || "";
   if (item.status === "ready") {
-    action(buttons, "☆ ボイスとして保存", async () => nameVoice(item, await localAudio(item)));
+    if (!item.local) favoriteButton(element("button", buttons), item);
+    if (item.checkpoint && item.values.num_steps) {
+      action(buttons, "ボイスとして保存", async () => nameVoice(item, await historyAudio(item)));
+    }
   } else if (item.error) {
     element("small", article, item.error).className = "failure";
   }
-  action(buttons, "削除", () => {
-    if (!confirm(pending(item) ? "生成を止めずに履歴から削除しますか？" : "この生成履歴を削除しますか？")) return;
-    const latest = currentJob(jobKey(item));
-    writeHistory(historyItems().filter(row => jobKey(row) !== jobKey(item)));
-    return deleteAudio(latest?.id);
+  if (item.local) element("small", article, "この端末のみ");
+  action(buttons, "削除", async () => {
+    if (item.local) {
+      if (!confirm("この端末の履歴から削除しますか？")) return;
+      if (item.id) await audioStore("readwrite", store => store.delete(item.id));
+    } else {
+      if (!confirm(pending(item) ? "生成は続きますが、全員の履歴から削除しますか？" :
+          "全員の履歴からこの音声と設定を削除しますか？")) return;
+      await jobRequest("/" + item.id, "DELETE");
+      if ($("#result").dataset.id === item.id) clearPreview();
+    }
+    writeHistory(historyItems().filter(row => item.id ? row.id !== item.id : jobKey(row) !== jobKey(item)));
   }).className = "delete";
   return article;
 }
 
-function renderHistory() {
-  if (!library.open || $("#library-title").textContent !== "生成履歴") return;
-  // Replace only changed rows so a different job finishing won't interrupt playback.
+let historyTimer;
+let revision = 0;
+
+async function refreshHistory() {
+  if (!library.open || $("#history-info").hidden || !apiKey) return;
+  clearTimeout(historyTimer);
+  const current = ++revision;
+  try {
+    const {items} = await (await jobRequest("")).json();
+    if (current !== revision) return;
+    message("#library-error");
+    const local = historyItems();
+    const shared = new Set(items.map(item => item.id));
+    for (const item of items) {
+      if (!item.checkpoint) {
+        // Pre-upgrade jobs have no server-side form. Never upload old private history.
+        const previous = local.find(row => row.id === item.id);
+        if (previous) {
+          item.checkpoint = previous.checkpoint;
+          item.values = {...previous.values, ...item.values};
+        }
+      }
+      if ($("#result").dataset.id === item.id) favoriteButton($("#favorite"), item);
+    }
+    for (const row of local) {
+      if (shared.has(row.id) || pending(row)) continue;
+      items.push({...row, local: true});
+    }
+    items.sort((a, b) => b.created - a.created);
+    renderHistory(items);
+    historyTimer = setTimeout(refreshHistory, items.some(pending) ? 2000 : 10000);
+  } catch (err) {
+    if (current !== revision) return;
+    stopPreview();
+    entries.replaceChildren();
+    message("#library-error", err.message);
+    historyTimer = setTimeout(refreshHistory, 10000);
+  }
+}
+
+function renderHistory(items) {
+  // Move existing rows in place so another job finishing won't interrupt playback.
   entries.querySelector(".empty")?.remove();
-  const items = historyItems();
-  const byKey = new Map(items.map(item => [jobKey(item), item]));
-  for (const row of [...entries.children]) {
-    const item = byKey.get(row.dataset.key);
-    if (item && row.dataset.status === item.status && row.dataset.id === (item.id || "")) continue;
+  const previous = new Map([...entries.children].map(row => [row.dataset.key, row]));
+  items.forEach((item, index) => {
+    const key = historyRowKey(item);
+    let row = previous.get(key);
+    if (row && row.dataset.status !== item.status) {
+      row.remove();
+      row = null;
+    }
+    if (!row) row = historyRow(item);
+    else if (item.status === "ready" && !item.local) {
+      favoriteButton(row.querySelector("[aria-pressed]"), item);
+    }
+    previous.delete(key);
+    if (row !== entries.children[index]) entries.insertBefore(row, entries.children[index]);
+  });
+  for (const row of previous.values()) {
     if (row.querySelector("audio")) stopPreview();
     row.remove();
   }
-  items.forEach((item, index) => {
-    const row = entries.children[index];
-    if (row?.dataset.key !== jobKey(item)) entries.insertBefore(historyRow(item), row || null);
-  });
   if (!items.length) element("p", entries, "履歴はありません").className = "empty";
 }
 
 function showHistory() {
+  if (!apiKey) return openKeyDialog();
   openLibrary("生成履歴");
-  renderHistory();
   resumeJobs();
 }
 
@@ -318,7 +398,7 @@ function initLibrary() {
   $("#history").onclick = showHistory;
   $("#voices").onclick = showVoices;
   $("#close-library").onclick = () => library.close();
-  library.onclose = stopPreview;
+  library.onclose = stopHistory;
   $("#cancel-name").onclick = () => naming.close();
   naming.onclose = () => { $("#name-form").onsubmit = null; };
 }

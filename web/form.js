@@ -300,6 +300,10 @@ function saveKey(value, voices) {
     keyError("ブラウザの保存設定を確認してください。");
     return;
   }
+  if (value !== apiKey) {
+    library.close();
+    clearPreview();
+  }
   apiKey = value;
   keyButton.classList.toggle("valid", Boolean(value));
   if (voices) populateVoices(voices);
@@ -361,17 +365,29 @@ function playable(blob, format) {
   return blob;
 }
 
+function clearPreview() {
+  const audio = $("#result audio");
+  audio.pause();
+  if (audio.src) URL.revokeObjectURL(audio.src);
+  if ($("#save").href) URL.revokeObjectURL($("#save").href);
+  audio.removeAttribute("src");
+  $("#save").removeAttribute("href");
+  $("#result").hidden = true;
+  $("#result").removeAttribute("data-id");
+  $("#save-voice").onclick = $("#favorite").onclick = $("#reuse").onclick = null;
+}
+
 function preview(blob, record) {
   const {response_format: format, seed: usedSeed} = record.values;
   const audio = $("#result audio");
   const save = $("#save");
-  audio.pause();
-  if (audio.src) URL.revokeObjectURL(audio.src);
-  if (save.href) URL.revokeObjectURL(save.href);
+  clearPreview();
+  $("#result").dataset.id = record.id;
   save.href = URL.createObjectURL(blob);
   save.download = "irodori-" + usedSeed + "." + format;
   audio.src = URL.createObjectURL(playable(blob, format));
-  $("#favorite").onclick = () => nameVoice(record, blob);
+  favoriteButton($("#favorite"), record);
+  $("#save-voice").onclick = () => nameVoice(record, blob);
   $("#reuse").textContent = "シード " + usedSeed + " を再利用";
   $("#reuse").onclick = () => { seed.value = usedSeed; };
   $("#result").hidden = false;

@@ -11,7 +11,7 @@ const currentJob = key => historyItems().find(row => jobKey(row) === key);
 
 function updateGenerateButton() {
   const newest = historyItems()[0];
-  generate.disabled = Boolean(apiKey && pending(newest));
+  generate.disabled = Boolean(apiKey && pending(newest) && !newest.background);
   jobLabel.textContent = !generate.disabled ? "音声を生成" :
     newest.id ? "生成中…" : "送信中…";
 }
@@ -37,20 +37,8 @@ function resumeJobs() {
   for (const row of rows) {
     if (pending(row)) checkJob(jobKey(row));
   }
-  // Completed audio remains playable after the server's retention period.
-  // Only request it again if our local copy has disappeared.
-  audioStore("readonly", store => store.getAllKeys()).then(keys => {
-    for (const row of rows) {
-      if (row.status !== "ready" || keys.includes(row.id) || temporaryAudio.has(row.id)) continue;
-      if (uuid4.test(row.id) && currentJob(jobKey(row))?.status === "ready") {
-        updateJob(row, {status: "pending"});
-        checkJob(jobKey(row));
-      } else if (!uuid4.test(row.id)) {
-        updateJob(row, {status: "expired"});
-      }
-    }
-  }).catch(() => report("保存済みの音声を確認できませんでした。"));
-  return pending(rows[0]) ? rows[0] : null;
+  refreshHistory();
+  return pending(rows[0]) && !rows[0].background ? rows[0] : null;
 }
 
 function updateJob(job, changes) {
@@ -58,9 +46,9 @@ function updateJob(job, changes) {
   const index = rows.findIndex(row => jobKey(row) === jobKey(job));
   // Never reinsert a deleted row or overwrite another tab's completed result.
   if (index < 0 || rows[index].status !== job.status || rows[index].id !== job.id) return;
-  rows[index] = {...rows[index], ...changes};
+  if (changes) rows[index] = {...rows[index], ...changes};
+  else rows.splice(index, 1);
   writeHistory(rows);
-  return rows[index];
 }
 
 // A failed POST may already have reached the server. Reuse its submission token
@@ -105,9 +93,10 @@ async function checkJob(key, delay = 1000) {
       return;
     }
     const result = await exchange(job);
+    const foreground = !currentJob(key)?.background && jobKey(historyItems()[0]) === key;
     if (!result) {
       next = delay;
-      if (jobKey(historyItems()[0]) === key) jobLabel.textContent = "再接続中…";
+      if (foreground) jobLabel.textContent = "再接続中…";
       return;
     }
     const {response, body, blob} = result;
@@ -124,17 +113,18 @@ async function checkJob(key, delay = 1000) {
     }
     if (!blob?.size || !blob.type.startsWith("audio/")) {
       const error = body?.message || body?.error?.message || "生成に失敗しました。";
-      updateJob(job, {status: response.status === 404 ? "expired" : "failed", error, request: undefined});
-      if (jobKey(historyItems()[0]) === key) report(error);
+      if (foreground) report(error);
+      // Once accepted, the server owns both terminal states and deletion.
+      updateJob(job, job.id ? null : {status: "failed", error, request: undefined});
       return;
     }
     if (!pending(currentJob(key))) return;
     const values = {...job.values, seed: response.headers.get("X-Irodori-Seed")};
     values.voice = response.headers.get("X-Studio-Reference") || values.voice;
-    await saveAudio(job.id, blob);
-    const record = updateJob(job, {status: "ready", values});
-    if (!currentJob(key)) await deleteAudio(job.id);
-    if (record && historyItems()[0]?.id === job.id) preview(blob, record);
+    if (apiKey && foreground) {
+      preview(blob, {id: job.id, status: "ready", created: job.created, checkpoint: job.checkpoint, values});
+    }
+    updateJob(job, null);
   } catch (err) {
     report(err.message);
   } finally {
@@ -146,13 +136,16 @@ async function checkJob(key, delay = 1000) {
 }
 
 function startJob(values) {
-  const request = payload(values);
+  const request = {...payload(values), studio_values: values};
   const token = Array.from(crypto.getRandomValues(new Uint8Array(16)),
     n => n.toString(16).padStart(2, "0")).join("");
   const job = {token, request, values, status: "pending",
     checkpoint: config.checkpoint, created: Date.now()};
   report("");
-  writeHistory([job, ...historyItems()]);
+  const rows = historyItems();
+  // Finishing this request must not promote an older job back into the preview.
+  for (const row of rows) if (pending(row)) row.background = true;
+  writeHistory([job, ...rows]);
   checkJob(token);
 }
 
@@ -189,8 +182,6 @@ document.addEventListener("visibilitychange", () => {
   if (!document.hidden && apiKey) resumeJobs();
 });
 window.addEventListener("storage", event => {
-  if (event.key === historyKey) {
-    renderHistory();
-    resumeJobs();
-  }
+  if (event.key === historyKey) resumeJobs();
+  if (event.key === keyStorage || event.key === null) location.reload();
 });

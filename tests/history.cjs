@@ -25,7 +25,7 @@ async function test(browser) {
   wav.write("data", 36); wav.writeUInt32LE(32000, 40);
   page.setDefaultTimeout(7000);
   page.on("pageerror", error => errors.push(error.message));
-  await page.route("**/*", route => {
+  const handler = route => {
     const req = route.request();
     const url = new URL(req.url()).pathname;
     if (url === "/" || url.startsWith("/assets/")) {
@@ -36,19 +36,41 @@ async function test(browser) {
     }});
     if (url === "/v1/audio/voices") return route.fulfill({json: {data: [{id:"mumu"}]}});
     if (url === "/studio/presets") return route.fulfill({json: {items: [], active:"studio_original"}});
+    if (url.startsWith("/studio/jobs") && req.headers().authorization !== "Bearer test") {
+      return route.fulfill({status: 401, json: {}});
+    }
+    if (url === "/studio/jobs" && req.method() === "GET") {
+      const items = starts.filter(job => states.get(job.id) !== 404).reverse().map(job => {
+        const status = {200:"ready", 422:"failed"}[states.get(job.id)] || "pending";
+        const values = {...job.body.studio_values};
+        if (status === "ready") Object.assign(values, {seed:"8900123456789012345", voice:"studio_original"});
+        return {id: job.id, values, status, favorite: job.favorite, created:job.created, checkpoint:"Test"};
+      });
+      return route.fulfill({json: {items}});
+    }
     if (url === "/studio/jobs" && req.method() === "POST") {
       const id = randomUUID();
-      starts.push({id, token: req.headers()["idempotency-key"], body: req.postDataJSON()});
+      starts.push({id, created: Date.now(), favorite:false, token: req.headers()["idempotency-key"], body: req.postDataJSON()});
       return route.fulfill({status: 202, json: {id}});
     }
     if (!url.startsWith("/studio/jobs/")) return route.abort();
+    if (req.method() === "PUT" && url.endsWith("/favorite")) {
+      const job = starts.find(job => job.id === url.split("/")[3]);
+      job.favorite = req.postDataJSON().favorite;
+      return route.fulfill({json: {favorite: job.favorite}});
+    }
     const id = path.basename(url);
+    if (req.method() === "DELETE") {
+      states.set(id, 404);
+      return route.fulfill({status: 204});
+    }
     reads.push(id);
     const status = states.get(id) || 202;
     if (status === 200) return route.fulfill({body: wav, contentType: "audio/wav",
       headers: {"X-Irodori-Seed": "8900123456789012345", "X-Studio-Reference":"studio_original"}});
     return route.fulfill({status, json: {message: "test failure"}});
-  });
+  };
+  await page.route("**/*", handler);
 
   const rows = page.locator("#entries article");
   const button = (i, name) => rows.nth(i).getByRole("button", {name, exact:true});
@@ -88,8 +110,34 @@ async function test(browser) {
   states.set(starts[0].id, 422);
   await button(1, "生成失敗").waitFor();
   assert.equal(await page.inputValue("#text"), "編集中の入力");
-  await waitRow(0, "ready");
-  await waitRow(1, "failed");
+  await page.waitForFunction(() => historyItems().length === 0);
+  await button(0, "☆ お気に入り").click();
+  await button(0, "★ お気に入り解除").waitFor();
+  assert.equal(starts[1].favorite, true);
+  const other = await browser.newPage();
+  other.setDefaultTimeout(7000);
+  other.on("pageerror", error => errors.push(error.message));
+  await other.route("**/*", handler);
+  await other.goto(origin);
+  await other.click("#history");
+  await other.waitForSelector("#key-dialog[open]");
+  assert.equal(await other.locator("#entries article").count(), 0);
+  await other.fill("#key", "test");
+  await other.click("#apply-key");
+  await other.waitForSelector("#key-button.valid");
+  await other.click("#history");
+  const first = other.locator("#entries article").first();
+  await first.getByText("★ お気に入り解除").click();
+  await first.getByText("☆ お気に入り").waitFor();
+  assert.equal(starts[1].favorite, false);
+  await first.getByText("再生", {exact:true}).click();
+  await other.waitForSelector("#entries audio");
+  await first.getByText("設定を復元").click();
+  await other.waitForSelector("#library", {state:"hidden"});
+  assert.equal(await other.inputValue("#text"), "テストです。");
+  assert.equal(await other.inputValue("#seed"), "8900123456789012345");
+  assert.equal(await other.inputValue("#style"), "元気に");
+  await other.close();
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   if (process.env.SHOT) await page.screenshot({path: process.env.SHOT});
   const count = reads.length;
@@ -98,7 +146,7 @@ async function test(browser) {
   await page.click("#history");
   await button(0, "再生").click();
   await page.waitForSelector("#entries audio");
-  assert.equal(reads.length, count);
+  assert.equal(reads.length, count + 1);
   confirm(true);
   await button(0, "再生成").click();
   await rows.nth(2).waitFor();
@@ -107,29 +155,26 @@ async function test(browser) {
   states.set(starts[2].id, 404);
   await page.reload();
   await page.click("#history");
-  await button(0, "期限切れ").waitFor();
-  // Upgrade a pre-status history and the previous single pending-job slot.
-  const legacy = randomUUID();
-  states.set(legacy, 200);
-  await page.evaluate(async id => {
-    const ready = historyItems()[1];
-    delete ready.status;
-    delete ready.token;
+  await button(0, "再生").waitFor();
+  assert.equal(await rows.count(), 2);
+  confirm(true);
+  await button(1, "削除").click();
+  await rows.nth(1).waitFor({state:"detached"});
+  assert.equal(states.get(starts[0].id), 404);
+  // Pre-upgrade private history stays accessible on the original device only.
+  await page.evaluate(async ({id, values}) => {
+    const ready = {id, values, checkpoint: "Test", created: 1000};
     localStorage.setItem(historyKey, JSON.stringify([ready]));
-    localStorage.setItem(pendingKey, JSON.stringify({...ready, id, token: "0".repeat(32)}));
-    await audioStore("readwrite", store => store.delete(ready.id));
-  }, legacy);
+    await audioStore("readwrite", store => store.put(new Blob(["old"]), id));
+  }, {id: randomUUID(), values: starts[0].body.studio_values});
   await page.reload();
   await page.click("#history");
-  await button(0, "再生").waitFor();
   await button(1, "再生").waitFor();
-  assert.equal(await page.evaluate(() => localStorage.getItem(pendingKey)), null);
-  assert(reads.includes(legacy));
-  await button(1, "再生").click();
-  await page.waitForSelector("#entries audio");
+  assert.match(await rows.nth(1).textContent(), /この端末のみ/);
+  assert.equal(await page.evaluate(async () => (await historyAudio({...historyItems()[0], local:true})).text()), "old");
   assert.equal(starts.length, 3);
   assert.deepEqual(errors, []);
-  console.log("History status, reload, playback, confirm/cancel, independent jobs, failure and expiry OK");
+  console.log("Shared history, favorites, replay, restore, independent jobs, expiry, deletion and legacy audio OK");
 }
 
 (async () => {

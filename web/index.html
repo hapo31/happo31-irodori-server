@@ -64,6 +64,7 @@
         </summary>
       </details>
       <p id="error" role="alert" hidden></p>
+      <small>生成した音声・本文・設定は、API キーを持つ全員の履歴に表示されます。</small>
       <button type="submit" id="generate" disabled>
         <svg viewBox="0 0 24 24"><path d="M3 10v4m4.5-9v14M12 2v20m4.5-15v10M21 10v4"/></svg>
         <span aria-live="polite">音声を生成</span>
@@ -77,7 +78,8 @@
         </div>
         <div class="result-actions">
           <button type="button" id="reuse" title="シードに設定"></button>
-          <button type="button" id="favorite">☆ ボイスとして保存</button>
+          <button type="button" id="favorite">☆ お気に入り</button>
+          <button type="button" id="save-voice">ボイスとして保存</button>
         </div>
       </section>
     </div>
@@ -88,6 +90,7 @@
     <h2 id="library-title"></h2>
     <button type="button" id="close-library" aria-label="閉じる">×</button>
   </div>
+  <p id="history-info" hidden>履歴とお気に入りは全員で共有します。お気に入り以外は生成から24時間で期限切れになります。</p>
   <p id="library-error" role="alert" hidden></p>
   <div id="entries"></div>
 </dialog>

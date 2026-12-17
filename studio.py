@@ -7,7 +7,7 @@ import uvicorn
 from fastapi import APIRouter, Depends, Header
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
-from pydantic import UUID4
+from pydantic import UUID4, BaseModel, Field, StrictBool
 
 from irodori_openai_tts.app import (
     IrodoriOptions, SpeechRequest, app, create_speech, require_auth,
@@ -75,15 +75,49 @@ class TestSpeech(SpeechRequest):
     model: str = settings.model_name
 
 
+class JobSpeech(TestSpeech):
+    studio_values: dict[str, str | StrictBool] | None = Field(default=None, max_length=100)
+
+    def history_values(self):
+        # Persist only synthesis fields, never arbitrary OpenAI request extras.
+        allowed = IrodoriOptions.model_fields.keys() | {
+            "input", "voice", "speed", "refs", "_fixed", "_normalize", "_continue", "_source",
+            "_first", "_truncate", "_rescale", "_kv", "_layers",
+        }
+        values = {k: v for k, v in (self.studio_values or {}).items() if k in allowed}
+        if not isinstance(values.get("input"), str) or values["input"].strip() != self.input.strip():
+            values["input"] = self.input
+        return values
+
+
+class Favorite(BaseModel):
+    favorite: StrictBool
+
+
 jobs = SpeechJobs()
 job_api = APIRouter(prefix="/studio/jobs", dependencies=[Depends(require_auth)], lifespan=jobs.lifespan)
 
 
 @job_api.post("", status_code=202)
-async def start_job(payload: TestSpeech, idempotency_key: str | None = Header(
+async def start_job(payload: JobSpeech, idempotency_key: str | None = Header(
     default=None, pattern=r"^[0-9a-f]{32}$"
 )) -> Response:
     return jobs.start(payload, idempotency_key, test_speech)
+
+
+@job_api.get("")
+async def history() -> Response:
+    return jobs.history()
+
+
+@job_api.put("/{job_id}/favorite")
+async def favorite(job_id: UUID4, change: Favorite) -> Response:
+    return jobs.set_favorite(job_id, change.favorite)
+
+
+@job_api.delete("/{job_id}", status_code=204)
+async def delete_job(job_id: UUID4) -> Response:
+    return jobs.delete(job_id)
 
 
 @job_api.get("/{job_id}")
