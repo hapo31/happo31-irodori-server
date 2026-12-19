@@ -28,6 +28,7 @@ services:
       - hf_cache:/root/.cache/huggingface
       - ./voices:/app/voices:ro
       - ./studio.py:/app/studio.py:ro
+      - ./spatial.py:/app/spatial.py:ro
       - ./speech_jobs.py:/app/speech_jobs.py:ro
       - speech_jobs:/app/job_results
       - ./presets.py:/app/presets.py:ro

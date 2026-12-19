@@ -2,6 +2,34 @@
 
 const $ = selector => document.querySelector(selector);
 const form = $("#studio");
+const tagged = location.pathname === "/tagged";
+const jobsUrl = tagged ? "/studio/tagged/jobs" : "/studio/jobs";
+const draftKey = "irodori.draft." + location.pathname;
+for (const link of document.querySelectorAll(".modes a")) {
+  if (link.pathname === location.pathname) link.setAttribute("aria-current", "page");
+  link.onclick = () => {
+    if (config && initialValues) sessionStorage.setItem(draftKey, JSON.stringify(snapshot(true)));
+  };
+}
+if (tagged) {
+  document.title = "タグあり生成 · Irodori TTS";
+  $("#tag-tools").hidden = false;
+  const text = $("#text");
+  text.placeholder = "<left><whisper>聞こえる？</whisper></left>\n<right>こっちだよ。</right>";
+  for (const button of document.querySelectorAll("[data-tag]")) {
+    button.onclick = () => {
+      const tag = button.dataset.tag;
+      const open = "<" + tag + ">";
+      const close = tag.endsWith("/") ? "" : "</" + tag.split(" ")[0] + ">";
+      const {selectionStart: start, selectionEnd: end} = text;
+      const selected = text.value.slice(start, end);
+      text.setRangeText(open + (close ? selected : "") + close, start, close ? end : start, "end");
+      text.focus();
+      if (close) text.setSelectionRange(start + open.length, end + open.length);
+      text.dispatchEvent(new Event("input", {bubbles: true}));
+    };
+  }
+}
 const key = $("#key");
 const keyDialog = $("#key-dialog");
 const keyButton = $("#key-button");
@@ -138,8 +166,9 @@ function buildForm() {
 
   const output = group("出力");
   select(output, "response_format", "音声形式",
-    Object.fromEntries(config.formats.map(fmt => [fmt, fmt.toUpperCase()])));
-  check(output, "_fixed", "秒数を指定");
+    Object.fromEntries(config.formats.filter(fmt => !tagged || fmt !== "pcm").map(fmt => [fmt, fmt.toUpperCase()])));
+  if (tagged && !field("response_format").value) field("response_format").value = "wav";
+  check(output, "_fixed", tagged ? "1バッチの秒数を指定" : "秒数を指定");
   slider(output, "seconds", "長さ（話速適用前）", .1, config.clip_seconds, .1, () => enabled("_fixed"), 5, "秒");
   slider(output, "duration_scale", "推定時間の倍率", .1, 4, .05, () => !enabled("_fixed"), 1, "×");
   slider(output, "min_seconds", "最短時間", .1, config.clip_seconds, .1, null, .5, "秒");
@@ -413,6 +442,8 @@ async function init() {
   config = await response.json();
   buildForm();
   initLibrary();
+  const draft = JSON.parse(sessionStorage.getItem(draftKey) || "null");
+  sessionStorage.removeItem(draftKey);
   keyButton.disabled = false;
   generate.disabled = false;
   let saved;
@@ -422,14 +453,18 @@ async function init() {
   } catch {
     return report("ブラウザの保存設定を確認してください。");
   }
-  if (!saved) return;
+  if (!saved) {
+    if (draft) fillForm(draft);
+    return;
+  }
   apiKey = saved;
   const pending = resumeJobs();
   try {
     const voices = await fetchVoices(saved);
     if (apiKey !== saved) return;
     populateVoices(voices);
-    if (pending && !$("#text").value && pending.checkpoint === config.checkpoint) {
+    if (draft && !$("#text").value) fillForm(draft);
+    else if (pending && !$("#text").value && pending.checkpoint === config.checkpoint) {
       fillForm(pending.values);
     }
     keyButton.classList.add("valid");

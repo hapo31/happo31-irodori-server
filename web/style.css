@@ -257,3 +257,40 @@ button[aria-pressed=true] { background: #fff2d9; color: #865000; }
   header { gap: 5px; }
   h1 { font-size: 18px; gap: 5px; }
 }
+
+.modes {
+  display: flex;
+  gap: 4px;
+  background: #e4eeeb;
+  padding: 4px;
+  border-radius: 14px;
+  margin: 0 0 14px;
+}
+.modes a {
+  text-align: center;
+  flex: 1;
+  text-decoration: none;
+  font-weight: 600;
+  color: #49615e;
+  padding: 10px 0;
+  border-radius: 10px;
+  font-size: 14px;
+}
+.modes a[aria-current] { background: white; color: var(--accent); box-shadow: 0 1px 4px #19332f15; }
+.modes small { font-size: 11px; background: #d2e9e2; border-radius: 5px; padding: 2px 4px; }
+#tag-tools { display: grid; gap: 6px; color: var(--subtle); }
+#tag-tools .row-actions { margin-bottom: 4px; }
+#tag-tools:not([hidden]) + .prompt #text { height: 180px; }
+#progress {
+  display: grid;
+  gap: 8px;
+  background: #f3f8f7;
+  padding: 14px;
+  border-radius: 12px;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+#progress div { display: flex; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
+#progress progress { width: 100%; height: 12px; }
+#batch-info { margin-top: 5px; color: #49615e; font-size: 13px; }
+#progress #batch-bar { height: 8px; accent-color: #4c948b; }

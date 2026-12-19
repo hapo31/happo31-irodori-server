@@ -9,15 +9,49 @@ const jobKey = job => job?.token || job?.id;
 const pending = job => job?.status === "pending";
 const currentJob = key => historyItems().find(row => jobKey(row) === key);
 
+const phaseNames = {
+  queued: "生成待ち", preparing: "参照音声を準備中", finishing: "音声を仕上げ中", sampling: "音声を生成中", decoding: "音声に変換中",
+  generated: "生成済み", mixing: "定位を調整・結合中", encoding: "音声ファイルに変換中", saving: "保存中",
+};
+
+function progressSummary(p) {
+  return "バッチ " + p.batch + " / " + p.batches + " · " + phaseNames[p.phase] + " · " + p.percent + "%";
+}
+
+function showProgress(p) {
+  $("#progress").hidden = false;
+  $("#phase").textContent = p ? phaseNames[p.phase] : "生成リクエストを処理中";
+  $("#percent").textContent = p ? "全体 " + p.percent + "%（目安）" : "";
+  $("#batch-info").hidden = $("#batch-bar").hidden = !p;
+  if (!p) {
+    $("#overall").removeAttribute("value");
+    return;
+  }
+  $("#overall").value = p.percent;
+  const mixing = p.phase === "mixing" && p.total_frames;
+  const percent = mixing ? Math.floor(100 * p.frames / p.total_frames) : p.batch_percent;
+  const chunk = p.chunks > 1 && percent < 100 ? " · 分割 " + p.chunk + " / " + p.chunks : "";
+  $("#batch").textContent = "バッチ " + p.batch + " / " + p.batches + chunk;
+  const steps = p.steps && p.phase === "sampling" ? p.step + " / " + p.steps + " ステップ · " : "";
+  $("#steps").textContent = (mixing ? "結合 " : p.estimated ? "推定 " : steps) + percent + "%";
+  $("#batch-bar").value = percent;
+}
+
 function updateGenerateButton() {
   const newest = historyItems()[0];
   generate.disabled = Boolean(apiKey && pending(newest) && !newest.background);
+  if (!generate.disabled) $("#progress").hidden = true;
+  else if ($("#progress").dataset.key !== jobKey(newest) || $("#progress").hidden) {
+    $("#progress").dataset.key = jobKey(newest);
+    showProgress(null);
+  }
   jobLabel.textContent = !generate.disabled ? "音声を生成" :
     newest.id ? "生成中…" : "送信中…";
 }
 
 // Older clients stored one in-progress request separately from finished rows.
 function migrateHistory() {
+  if (tagged) return;
   const previous = JSON.parse(localStorage.getItem(pendingKey) || "null");
   const rows = historyItems();
   if (!previous && rows.every(row => row.status)) return;
@@ -58,7 +92,7 @@ async function exchange(job) {
   const timeout = setTimeout(() => controller.abort(), 30000);
   try {
     const options = {headers: auth(apiKey), cache: "no-store", signal: controller.signal};
-    let url = "/studio/jobs";
+    let url = jobsUrl;
     if (job.id) {
       url += "/" + job.id;
     } else {
@@ -105,6 +139,11 @@ async function checkJob(key, delay = 1000) {
       throw new Error("API キーを確認してください。");
     }
     if (response.status === 202) {
+      next = Math.max(1, Number(response.headers.get("Retry-After")) || 2) * 1000;
+      if (foreground) {
+        jobLabel.textContent = "生成中…";
+        showProgress(body.progress);
+      }
       if (!job.id) {
         if (!uuid4.test(body.id)) throw new Error("ジョブ ID を取得できませんでした。");
         updateJob(job, {id: body.id, request: undefined});
@@ -112,7 +151,7 @@ async function checkJob(key, delay = 1000) {
       return;
     }
     if (!blob?.size || !blob.type.startsWith("audio/")) {
-      const error = body?.message || body?.error?.message || "生成に失敗しました。";
+      const error = body?.message || body?.error?.message || (typeof body?.detail === "string" && body.detail) || "生成に失敗しました。";
       if (foreground) report(error);
       // Once accepted, the server owns both terminal states and deletion.
       updateJob(job, job.id ? null : {status: "failed", error, request: undefined});
@@ -125,6 +164,13 @@ async function checkJob(key, delay = 1000) {
       preview(blob, {id: job.id, status: "ready", created: job.created, checkpoint: job.checkpoint, values});
     }
     updateJob(job, null);
+    if (foreground && apiKey && tagged) {
+      $("#progress").hidden = false;
+      $("#phase").textContent = "生成完了";
+      $("#percent").textContent = "全体 100%";
+      $("#overall").value = 100;
+      $("#batch-info").hidden = $("#batch-bar").hidden = true;
+    }
   } catch (err) {
     report(err.message);
   } finally {

@@ -3,7 +3,7 @@
 const library = $("#library");
 const entries = $("#entries");
 const naming = $("#name-dialog");
-const historyKey = "irodori.history.v1";
+const historyKey = tagged ? "irodori.tagged.history.v1" : "irodori.history.v1";
 const original = "studio_original";
 let initialValues;
 let dbPromise;
@@ -220,7 +220,7 @@ async function jobRequest(path, method = "GET", data) {
   if (!apiKey) throw new Error("API キーを設定してください。");
   const headers = auth(apiKey);
   if (data) headers["Content-Type"] = "application/json";
-  const response = await fetch("/studio/jobs" + path, {
+  const response = await fetch(jobsUrl + path, {
     method, headers, body: JSON.stringify(data), cache: "no-store",
   });
   if (response.status === 401) throw new Error("API キーを確認してください。");
@@ -348,6 +348,11 @@ function renderHistory(items) {
     if (!row) row = historyRow(item);
     else if (item.status === "ready" && !item.local) {
       favoriteButton(row.querySelector("[aria-pressed]"), item);
+    }
+    if (item.progress) {
+      const info = row.querySelector(".job-progress") || element("small", row);
+      info.className = "job-progress";
+      info.textContent = progressSummary(item.progress);
     }
     previous.delete(key);
     if (row !== entries.children[index]) entries.insertBefore(row, entries.children[index]);

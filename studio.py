@@ -18,6 +18,7 @@ from irodori_tts.checkpoint import meanflow_supports_voice_caption
 from irodori_tts.codec import FRAMES_PER_SECOND
 from irodori_tts.request import SamplingRequest, resolve_num_steps
 import presets
+import spatial
 from speech_jobs import SpeechJobs
 
 if not settings.api_key or not settings.api_key.strip():
@@ -28,6 +29,7 @@ app.include_router(presets.router)
 app.mount("/assets", StaticFiles(directory=WEB), name="assets")
 
 
+@app.get("/tagged", include_in_schema=False)
 @app.get("/", include_in_schema=False)
 def form():
     return FileResponse(WEB / "index.html", headers={
@@ -95,41 +97,50 @@ class Favorite(BaseModel):
 
 
 jobs = SpeechJobs()
-job_api = APIRouter(prefix="/studio/jobs", dependencies=[Depends(require_auth)], lifespan=jobs.lifespan)
+job_api = APIRouter(prefix="/studio", dependencies=[Depends(require_auth)], lifespan=jobs.lifespan)
 
 
-@job_api.post("", status_code=202)
-async def start_job(payload: JobSpeech, idempotency_key: str | None = Header(
-    default=None, pattern=r"^[0-9a-f]{32}$"
-)) -> Response:
-    return jobs.start(payload, idempotency_key, test_speech)
+def register_jobs(path, *, tagged):
+    @job_api.post(path, status_code=202)
+    async def start_job(payload: JobSpeech, idempotency_key: str | None = Header(
+        default=None, pattern=r"^[0-9a-f]{32}$"
+    )) -> Response:
+        if not tagged:
+            return jobs.start(payload, idempotency_key, test_speech)
+        plan = spatial.plan(payload)
+
+        async def render(request):
+            reference = prepare_speech(request)
+            response = await plan.synthesize(request)
+            if reference:
+                response.headers["X-Studio-Reference"] = reference
+            return response
+
+        return jobs.start(payload, idempotency_key, render, tagged=True, progress=plan.snapshot)
+
+    @job_api.get(path)
+    async def history() -> Response:
+        return jobs.history(tagged)
+
+    @job_api.put(path + "/{job_id}/favorite")
+    async def favorite(job_id: UUID4, change: Favorite) -> Response:
+        return jobs.set_favorite(job_id, change.favorite, tagged)
+
+    @job_api.delete(path + "/{job_id}")
+    async def delete_job(job_id: UUID4) -> Response:
+        return jobs.delete(job_id, tagged)
+
+    @job_api.get(path + "/{job_id}")
+    async def get_job(job_id: UUID4) -> Response:
+        return jobs.result(job_id, tagged)
 
 
-@job_api.get("")
-async def history() -> Response:
-    return jobs.history()
-
-
-@job_api.put("/{job_id}/favorite")
-async def favorite(job_id: UUID4, change: Favorite) -> Response:
-    return jobs.set_favorite(job_id, change.favorite)
-
-
-@job_api.delete("/{job_id}", status_code=204)
-async def delete_job(job_id: UUID4) -> Response:
-    return jobs.delete(job_id)
-
-
-@job_api.get("/{job_id}")
-async def get_job(job_id: UUID4) -> Response:
-    return jobs.result(job_id)
-
-
+register_jobs("/jobs", tagged=False)
+register_jobs("/tagged/jobs", tagged=True)
 app.include_router(job_api)
 
 
-@app.post("/studio/speech", dependencies=[Depends(require_auth)], response_class=Response)
-async def test_speech(payload: TestSpeech) -> Response:
+def prepare_speech(payload: TestSpeech):
     if payload.voice is None and not payload.irodori.voice_caption:
         voices = [v.voice_id for v in voice_registry.list()]
         payload.voice = settings.default_voice or ("mumu" if "mumu" in voices else "none")
@@ -142,6 +153,12 @@ async def test_speech(payload: TestSpeech) -> Response:
         reference = presets.active_id(data)
         if reference in data:
             payload.voice = reference
+    return reference
+
+
+@app.post("/studio/speech", dependencies=[Depends(require_auth)], response_class=Response)
+async def test_speech(payload: TestSpeech) -> Response:
+    reference = prepare_speech(payload)
     response = await create_speech(payload)
     if reference:
         response.headers["X-Studio-Reference"] = reference

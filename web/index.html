@@ -29,7 +29,25 @@
         <span>API キー</span>
       </button>
     </header>
+    <nav class="modes" aria-label="生成モード">
+      <a href="/">通常生成</a>
+      <a href="/tagged">タグあり生成 <small>試験版</small></a>
+    </nav>
     <div class="panel">
+      <div id="tag-tools" hidden>
+        <div class="row-actions" aria-label="タグを挿入">
+          <button type="button" data-tag="left">左耳</button>
+          <button type="button" data-tag="center">中央</button>
+          <button type="button" data-tag="right">右耳</button>
+          <button type="button" data-tag='move from="left" to="right"'>左 → 右</button>
+          <button type="button" data-tag='move from="right" to="left"'>右 → 左</button>
+          <button type="button" data-tag='pan value="-0.5"'>位置指定</button>
+          <button type="button" data-tag="whisper">ささやき</button>
+          <button type="button" data-tag='silence ms="500"/'>無音</button>
+        </div>
+        <small>本文を選択してタグで囲みます。定位の値は −1（左）〜 1（右）。無音はミリ秒で指定します。</small>
+        <small>読み上げ1区間が1バッチです。無音を除き最大64バッチ、全体で10分まで。ヘッドホン推奨。</small>
+      </div>
       <label class="field prompt">読み上げテキスト
         <textarea name="input" id="text" rows="4" required placeholder="読み上げたい文章を入力"></textarea>
         <span class="count"><span id="count">0</span> / 4096</span>
@@ -69,6 +87,12 @@
         <svg viewBox="0 0 24 24"><path d="M3 10v4m4.5-9v14M12 2v20m4.5-15v10M21 10v4"/></svg>
         <span aria-live="polite">音声を生成</span>
       </button>
+      <section id="progress" hidden aria-label="生成の進捗">
+        <div><strong id="phase" role="status"></strong><span id="percent"></span></div>
+        <progress id="overall" max="100" aria-label="全体の進捗"></progress>
+        <div id="batch-info" hidden><span id="batch"></span><span id="steps"></span></div>
+        <progress id="batch-bar" max="100" aria-label="現在の処理の進捗" hidden></progress>
+      </section>
       <section id="result" hidden>
         <div class="player">
           <audio controls></audio>

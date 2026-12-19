@@ -25,9 +25,12 @@ async function test(browser) {
   wav.write("data", 36); wav.writeUInt32LE(32000, 40);
   page.setDefaultTimeout(7000);
   page.on("pageerror", error => errors.push(error.message));
+  const taggedId = randomUUID();
+  let taggedBody, taggedReady = false;
   const handler = route => {
     const req = route.request();
     const url = new URL(req.url()).pathname;
+    if (url === "/tagged") return route.fulfill({path: path.join(web, "index.html")});
     if (url === "/" || url.startsWith("/assets/")) {
       return route.fulfill({path: path.join(web, url === "/" ? "index.html" : path.basename(url))});
     }
@@ -36,6 +39,15 @@ async function test(browser) {
     }});
     if (url === "/v1/audio/voices") return route.fulfill({json: {data: [{id:"mumu"}]}});
     if (url === "/studio/presets") return route.fulfill({json: {items: [], active:"studio_original"}});
+    if (url === "/studio/tagged/jobs" && req.method() === "POST") {
+      taggedBody = req.postDataJSON();
+      return route.fulfill({status: 202, json: {id: taggedId}});
+    }
+    if (url === "/studio/tagged/jobs/" + taggedId) {
+      if (taggedReady) return route.fulfill({body: wav, contentType: "audio/wav"});
+      return route.fulfill({status: 202, headers: {"Retry-After": "1"}, json: {status:"pending",
+        progress:{phase:"sampling", batch:2, batches:3, percent:44, batch_percent:40, step:2, steps:4}}});
+    }
     if (url.startsWith("/studio/jobs") && req.headers().authorization !== "Bearer test") {
       return route.fulfill({status: 401, json: {}});
     }
@@ -173,6 +185,38 @@ async function test(browser) {
   assert.match(await rows.nth(1).textContent(), /この端末のみ/);
   assert.equal(await page.evaluate(async () => (await historyAudio({...historyItems()[0], local:true})).text()), "old");
   assert.equal(starts.length, 3);
+  await page.click("#close-library");
+  await page.fill("#text", "通常の下書き");
+  await page.click('a[href="/tagged"]');
+  await page.waitForSelector("#key-button.valid");
+  await page.fill("#text", "左");
+  await page.locator("#text").selectText();
+  await page.getByRole("button", {name:"左耳"}).click();
+  assert.equal(await page.inputValue("#text"), "<left>左</left>");
+  const taggedText = "<left>左</left>中央<right>右</right>";
+  await page.fill("#text", taggedText);
+  await page.click("#generate");
+  await page.waitForSelector('#overall[value="44"]');
+  assert.equal(taggedBody.input, taggedText);
+  assert.equal(await page.textContent("#batch"), "バッチ 2 / 3");
+  assert.equal(await page.getAttribute("#batch-bar", "value"), "40");
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  if (process.env.TAG_SHOT) await page.screenshot({path: process.env.TAG_SHOT, fullPage:true});
+  await page.click('a[href="/"]');
+  await page.waitForSelector("#key-button.valid");
+  assert.equal(await page.inputValue("#text"), "通常の下書き");
+  assert(await page.isHidden("#progress"));
+  assert(await page.isEnabled("#generate"));
+  await page.click('a[href="/tagged"]');
+  await page.waitForSelector('#overall[value="44"]');
+  assert.equal(await page.inputValue("#text"), taggedText);
+  await page.reload();
+  await page.waitForSelector('#overall[value="44"]');
+  taggedReady = true;
+  await page.waitForSelector("#result:not([hidden])");
+  assert.equal(await page.getAttribute("#overall", "value"), "100");
+  assert.equal(starts.length, 3);
+  console.log("Tagged jobs, progress, drafts, mode isolation and reconnection OK");
   assert.deepEqual(errors, []);
   console.log("Shared history, favorites, replay, restore, independent jobs, expiry, deletion and legacy audio OK");
 }
